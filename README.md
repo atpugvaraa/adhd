@@ -77,3 +77,15 @@ The new Swift scaffold files contain multiline comments only. Each comment recor
 - Research Apple permissions, background limits, and API availability before designing Screen Time, notifications, global shortcuts, or monitoring behavior.
 - Do not send messages, execute inferred terminal commands, alter settings, or let an agent make changes without my explicit action.
 - Keep storage, cross-device sync, and AI provider choices open until their privacy and failure behavior are understood.
+## macOS Workspace terminal (local development setup)
+
+The first Workspace terminal uses GhosttyKit as its terminal engine. Follow the same local build flow documented by Enso: keep the Ghostty source checkout under this project, build its macOS framework, and link that framework from the app project. The source checkout and generated framework are ignored by Git because they are large build artifacts.
+
+```sh
+git clone https://github.com/ghostty-org/ghostty.git references/ghostty
+./scripts/link-ghostty.sh
+```
+
+The helper runs Enso's upstream Zig build command (`zig build -Doptimize=ReleaseFast -Demit-macos-app=false`), checks for the macOS arm64 framework and Ghostty runtime resources, and creates the ignored project-root link `GhosttyKit.xcframework`. Xcode links that framework and copies `references/ghostty/zig-out/share/{ghostty,terminfo}` into the app bundle.
+
+The embedded C API is Ghostty's internal macOS embedder API, so keep the integration pinned to the local framework/header version and re-check its API when updating Ghostty. The Workspace hosts cmux-style terminal multiplexing (sidebar workspaces, split panes, per-pane tabs) alongside WebKit browser tabs; see `docs/WORKSPACE_REFERENCE_STUDY.md`.

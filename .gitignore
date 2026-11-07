@@ -1,0 +1,8 @@
+# Local Ghostty build artifacts are large and machine-specific.
+/references/ghostty
+/GhosttyKit.xcframework
+
+# Xcode build output
+/DerivedData/
+/build/
+/graphify-out

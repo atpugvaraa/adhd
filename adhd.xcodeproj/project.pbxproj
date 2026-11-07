@@ -11,6 +11,9 @@
 		A1B2C3D40000000000000002 /* HotSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000004 /* HotSwiftUI */; };
 		B2C3D4E50000000000000001 /* MediaRemoteAdapter in Frameworks */ = {isa = PBXBuildFile; platformFilters = (macos, ); productRef = B2C3D4E50000000000000004 /* MediaRemoteAdapter */; };
 		B2C3D4E50000000000000002 /* MediaRemoteAdapter in Embed Frameworks */ = {isa = PBXBuildFile; platformFilters = (macos, ); productRef = B2C3D4E50000000000000004 /* MediaRemoteAdapter */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		C3D4E5F60000000000000001 /* GhosttyKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = C3D4E5F60000000000000006 /* GhosttyKit.xcframework */; platformFilters = (macos, ); };
+		C3D4E5F60000000000000002 /* references/ghostty/zig-out/share/ghostty in Resources */ = {isa = PBXBuildFile; fileRef = C3D4E5F60000000000000007 /* references/ghostty/zig-out/share/ghostty */; platformFilters = (macos, ); };
+		C3D4E5F60000000000000003 /* references/ghostty/zig-out/share/terminfo in Resources */ = {isa = PBXBuildFile; fileRef = C3D4E5F60000000000000008 /* references/ghostty/zig-out/share/terminfo */; platformFilters = (macos, ); };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -28,6 +31,9 @@
 /* Begin PBXFileReference section */
 		000000000000000000000120 /* adhd.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = adhd.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		77F1DDC3308BB38800F7473B /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		C3D4E5F60000000000000006 /* GhosttyKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = GhosttyKit.xcframework; sourceTree = "<group>"; };
+		C3D4E5F60000000000000007 /* references/ghostty/zig-out/share/ghostty */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "references/ghostty/zig-out/share/ghostty"; sourceTree = "<group>"; };
+		C3D4E5F60000000000000008 /* references/ghostty/zig-out/share/terminfo */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "references/ghostty/zig-out/share/terminfo"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -45,6 +51,7 @@
 				A1B2C3D40000000000000001 /* InjectionNext in Frameworks */,
 				A1B2C3D40000000000000002 /* HotSwiftUI in Frameworks */,
 				B2C3D4E50000000000000001 /* MediaRemoteAdapter in Frameworks */,
+				C3D4E5F60000000000000001 /* GhosttyKit.xcframework in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -54,6 +61,9 @@
 			isa = PBXGroup;
 			children = (
 				77F1DDC3308BB38800F7473B /* README.md */,
+				C3D4E5F60000000000000006 /* GhosttyKit.xcframework */,
+				C3D4E5F60000000000000007 /* references/ghostty/zig-out/share/ghostty */,
+				C3D4E5F60000000000000008 /* references/ghostty/zig-out/share/terminfo */,
 				000000000000000000000010 /* adhd */,
 				000000000000000000000020 /* Products */,
 			);
@@ -137,6 +147,8 @@
 		000000000000000140000000 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
+				C3D4E5F60000000000000002 /* references/ghostty/zig-out/share/ghostty in Resources */,
+				C3D4E5F60000000000000003 /* references/ghostty/zig-out/share/terminfo in Resources */,
 			);
 		};
 /* End PBXResourcesBuildPhase section */
