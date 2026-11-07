@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
         CalculatorCheck.run()
+        ConverterCheck.run()
         #endif
         ClipboardHistoryStore.shared.start()
         configureApplicationMenu()

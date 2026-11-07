@@ -13,6 +13,8 @@ struct UniversalSearchResult: Identifiable {
         case copyText(String)
         /// Clipboard history: Return puts the entry back on the clipboard.
         case restoreClipboard(UUID)
+        /// Informational row (e.g. rates still loading); Return does nothing.
+        case none
     }
 
     let title: String
@@ -35,10 +37,19 @@ final class UniversalSearchModel: ObservableObject {
     private var applications: [SearchCatalog.Application] = []
     private var settingsPanes: [SearchCatalog.SettingsPane] = []
     private var isRefreshingCatalog = false
+    private var lastQuery = ""
+    private var ratesObservation: AnyCancellable?
     private let usageStore = ApplicationUsageStore.shared
 
     init() {
         refreshCatalog()
+        // Currency rows wait for rates; show the result as soon as they land.
+        ratesObservation = CurrencyRates.shared.$rates.dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !lastQuery.isEmpty else { return }
+                update(query: lastQuery)
+            }
+        }
     }
 
     /// Rescans apps and Settings panes off the main actor so new installs show up.
@@ -62,6 +73,7 @@ final class UniversalSearchModel: ObservableObject {
     }
 
     func update(query: String) {
+        lastQuery = query
         statusMessage = nil
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
@@ -118,6 +130,23 @@ final class UniversalSearchModel: ObservableObject {
                 action: .openWorkspace(browser: true)
             )]
             : []
+
+        // A unit or currency conversion leads with its result; Return copies it.
+        let conversionRow: [UniversalSearchResult]
+        switch Converter.convert(query) {
+        case .value(let text, let detail):
+            conversionRow = [UniversalSearchResult(
+                title: "= \(text)", detail: detail, symbol: "arrow.left.arrow.right",
+                action: .copyText(text)
+            )]
+        case .waitingForRates:
+            conversionRow = [UniversalSearchResult(
+                title: "Getting exchange rates…", detail: "Currency · ECB reference rates",
+                symbol: "arrow.left.arrow.right", action: .none
+            )]
+        case nil:
+            conversionRow = []
+        }
 
         // An expression leads with its result; Return copies it.
         // With k/m/b/t suffixes ("10m + 5.6m + 500k") the answer comes back the
@@ -198,7 +227,8 @@ final class UniversalSearchModel: ObservableObject {
             ))
         }
 
-        let visibleResults = calculatorRow
+        let visibleResults = conversionRow
+            + calculatorRow
             + browserWorkspaceRow
             + appResults.prefix(2).map(\.result)
             + settingsResults.prefix(2).map(\.result)
@@ -261,6 +291,8 @@ final class UniversalSearchModel: ObservableObject {
                 statusMessage = "Couldn’t save thought"
                 PerfLog.error("Quick thought save failed: \(error.localizedDescription)")
             }
+        case .none:
+            break
         case .copyText(let text):
             ClipboardHistoryStore.shared.copyText(text)
             PerfLog.mark("calculator-result-copied")
