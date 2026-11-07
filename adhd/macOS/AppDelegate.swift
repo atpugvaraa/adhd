@@ -23,13 +23,40 @@ private final class NotchPanel: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
     private var workspaceWindowController: NSWindowController?
+    private var workspaceRequestObserver: NSObjectProtocol?
+    private var browserRequestObserver: NSObjectProtocol?
+    private let workspaceModel = WorkspaceModel()
     private var notchPanel: NSPanel?
     private let notchInteraction = NotchInteractionModel()
     private var searchHotKey: EventHotKeyRef?
     private var hotKeyEventHandler: EventHandlerRef?
+    /// Set only by "Quit adhd"; other quit requests just close the Workspace.
+    private var isExplicitQuit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        configureApplicationMenu()
         configureMenuBarItem()
+        workspaceRequestObserver = NotificationCenter.default.addObserver(
+            forName: .adhdOpenWorkspaceRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let wantsBrowser = notification.object as? String == "browser"
+            MainActor.assumeIsolated {
+                if wantsBrowser { self?.workspaceModel.showBrowser() }
+                self?.openWorkspace(nil)
+            }
+        }
+        browserRequestObserver = NotificationCenter.default.addObserver(
+            forName: .adhdOpenBrowserURLRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let url = notification.object as? URL else { return }
+            MainActor.assumeIsolated {
+                self?.openBrowser(url)
+            }
+        }
         
         guard let screen = NSScreen.screens.first(where: { screen in
             screen.safeAreaInsets.top > 0
@@ -79,6 +106,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let workspaceRequestObserver {
+            NotificationCenter.default.removeObserver(workspaceRequestObserver)
+            self.workspaceRequestObserver = nil
+        }
+        if let browserRequestObserver {
+            NotificationCenter.default.removeObserver(browserRequestObserver)
+            self.browserRequestObserver = nil
+        }
         if let searchHotKey {
             UnregisterEventHotKey(searchHotKey)
             self.searchHotKey = nil
@@ -87,6 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             RemoveEventHandler(hotKeyEventHandler)
             self.hotKeyEventHandler = nil
         }
+        // No GhosttyRuntime.shutdown() here: terminal surfaces are still alive at
+        // quit, and freeing the app under them crashed (EXC_BAD_ACCESS in
+        // ghostty_app_free). The process is exiting; the OS reclaims it all.
     }
 
     private func registerSearchHotKey() {
@@ -161,12 +199,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let menu = NSMenu()
         menu.addItem(NSMenuItem(
-            title: "Open Workspace",
-            action: #selector(openWorkspace(_:)),
-            keyEquivalent: ""
-        ))
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(
             title: "Quit adhd",
             action: #selector(quitApp(_:)),
             keyEquivalent: "q"
@@ -175,37 +207,216 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.menu = menu
         statusItem = item
     }
+
+    private func configureApplicationMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        appMenuItem.title = "adhd"
+        let appMenu = NSMenu(title: "adhd")
+        // ⌘Q only puts the Workspace away; the notch keeps running.
+        // Quitting for real is ⌥⌘Q here or "Quit adhd" in the menu-bar item.
+        let closeWorkspaceItem = NSMenuItem(
+            title: "Close Workspace",
+            action: #selector(closeWorkspace(_:)),
+            keyEquivalent: "q"
+        )
+        closeWorkspaceItem.target = self
+        appMenu.addItem(closeWorkspaceItem)
+        let quitItem = NSMenuItem(
+            title: "Quit adhd",
+            action: #selector(quitApp(_:)),
+            keyEquivalent: "q"
+        )
+        quitItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(quitItem)
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let fileMenuItem = NSMenuItem()
+        fileMenuItem.title = "File"
+        let fileMenu = NSMenu(title: "File")
+        let newTabItem = NSMenuItem(
+            title: "New Tab",
+            action: #selector(createWorkspaceTab(_:)),
+            keyEquivalent: "t"
+        )
+        newTabItem.target = self
+        fileMenu.addItem(newTabItem)
+        let closeTabItem = NSMenuItem(
+            title: "Close Tab",
+            action: #selector(closeWorkspaceTab(_:)),
+            keyEquivalent: "w"
+        )
+        closeTabItem.target = self
+        fileMenu.addItem(closeTabItem)
+        // cmux-style terminal multiplexing: ⌘N new workspace row, ⌘D / ⇧⌘D
+        // split the focused pane, ⇧⌘] / ⇧⌘[ cycle the pane's tabs.
+        let terminalItems: [(String, Selector, String, NSEvent.ModifierFlags)] = [
+            ("New Terminal Workspace", #selector(newTerminalWorkspace(_:)), "n", [.command]),
+            ("Split Right", #selector(splitTerminalRight(_:)), "d", [.command]),
+            ("Split Down", #selector(splitTerminalDown(_:)), "d", [.command, .shift]),
+            ("Next Tab", #selector(nextTerminalTab(_:)), "]", [.command, .shift]),
+            ("Previous Tab", #selector(previousTerminalTab(_:)), "[", [.command, .shift])
+        ]
+        fileMenu.addItem(.separator())
+        for (title, action, key, modifiers) in terminalItems {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = self
+            fileMenu.addItem(item)
+        }
+        let searchWorkspaceItem = NSMenuItem(
+            title: "Search Workspace",
+            action: #selector(toggleWorkspacePalette(_:)),
+            keyEquivalent: "k"
+        )
+        searchWorkspaceItem.target = self
+        fileMenu.addItem(searchWorkspaceItem)
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        windowMenuItem.title = "Window"
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(
+            title: "Minimize",
+            action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m"
+        ))
+        windowMenu.addItem(NSMenuItem(
+            title: "Zoom",
+            action: #selector(NSWindow.performZoom(_:)),
+            keyEquivalent: ""
+        ))
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+    }
     
     @objc private func openWorkspace(_ sender: Any?) {
+        PerfLog.mark("workspace-open-requested")
         if let workspaceWindowController {
             workspaceWindowController.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
+            workspaceWindowController.window?.makeKeyAndOrderFront(nil)
+            PerfLog.mark("workspace-existing-window-shown")
             return
         }
 
         NSApp.setActivationPolicy(.regular)
 
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 650),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
+        PerfLog.mark("workspace-window-creating-content")
+        let window = MainWindowFactory.makeWorkspaceWindow(
+            model: workspaceModel,
+            delegate: self
         )
-
-        window.title = "adhd Workspace"
-        window.center()
-        window.contentViewController = WorkspaceViewController()
-        window.delegate = self
+        PerfLog.mark("workspace-window-content-created")
 
         let controller = NSWindowController(window: window)
         workspaceWindowController = controller
         controller.showWindow(nil)
+        MainWindowFactory.applyInitialFrame(to: window)
 
         NSApp.activate(ignoringOtherApps: true)
+        PerfLog.mark("workspace-window-shown")
+    }
+
+    private func openBrowser(_ url: URL) {
+        workspaceModel.showBrowser(url)
+        openWorkspace(nil)
+    }
+
+    @objc private func createWorkspaceTab(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+        if workspaceModel.destination == .browser {
+            workspaceModel.addBrowserTab()
+        } else {
+            workspaceModel.newTerminalTab()
+        }
+    }
+
+    @objc private func newTerminalWorkspace(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+        workspaceModel.newTerminalWorkspace()
+    }
+
+    @objc private func splitTerminalRight(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+        workspaceModel.splitFocusedPane(.right)
+    }
+
+    @objc private func splitTerminalDown(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+        workspaceModel.splitFocusedPane(.down)
+    }
+
+    @objc private func nextTerminalTab(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+        workspaceModel.cycleTerminalTab(by: 1)
+    }
+
+    @objc private func previousTerminalTab(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+        workspaceModel.cycleTerminalTab(by: -1)
+    }
+
+    @objc private func closeWorkspaceTab(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+
+        // Nothing left to close on the current side: ⌘W closes the Workspace
+        // window, as in any tabbed Mac app.
+        switch workspaceModel.destination {
+        case .terminal:
+            if !workspaceModel.closeFocusedTerminalTab() {
+                workspaceWindowController?.window?.performClose(nil)
+            }
+        case .browser:
+            if let tab = workspaceModel.focusedBrowserTab {
+                workspaceModel.closeBrowserTab(tab)
+            } else {
+                workspaceWindowController?.window?.performClose(nil)
+            }
+        }
+    }
+
+    @objc private func toggleWorkspacePalette(_ sender: Any?) {
+        guard workspaceWindowController?.window?.isKeyWindow == true else { return }
+        workspaceModel.togglePalette()
     }
 
     @objc private func quitApp(_ sender: Any?) {
+        isExplicitQuit = true
         NSApp.terminate(nil)
+    }
+
+    /// Every quit lands here, including ones that skip our menu (a quit Apple
+    /// Event from AppleScript, the Dock, or tools like Vorssaint that intercept
+    /// ⌘Q). With a Workspace open, quitting only puts the Workspace away.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isExplicitQuit || isSessionEnding || workspaceWindowController?.window?.isVisible != true {
+            return .terminateNow
+        }
+        PerfLog.mark("workspace-closed-instead-of-quit")
+        workspaceWindowController?.window?.close()
+        return .terminateCancel
+    }
+
+    /// Logout, restart and shutdown send a quit event carrying a reason; never block those.
+    private var isSessionEnding: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == kCoreEventClass, event.eventID == kAEQuitApplication,
+              let reason = event.attributeDescriptor(forKeyword: kAEQuitReason)?.typeCodeValue
+        else { return false }
+        return [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAEShowShutdownDialog,
+                kAERestart, kAEShutDown].contains(reason)
+    }
+
+    @objc private func closeWorkspace(_ sender: Any?) {
+        PerfLog.mark("workspace-close-requested-cmd-q")
+        workspaceWindowController?.window?.close()
     }
 
     func windowWillClose(_ notification: Notification) {

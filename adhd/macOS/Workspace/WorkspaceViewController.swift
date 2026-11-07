@@ -2,28 +2,29 @@
 //  WorkspaceViewController.swift
 //  adhd
 //
-//  Created by Aarav Gupta on 24/10/26.
-//
 
 #if os(macOS)
 import AppKit
+import SwiftUI
 
 @MainActor
 final class WorkspaceViewController: NSViewController {
+    private let model: WorkspaceModel
+
+    init(model: WorkspaceModel) {
+        self.model = model
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+
     override func loadView() {
-        let rootView = NSView()
-        let titleLabel = NSTextField(labelWithString: "Workspace")
-        titleLabel.font = .systemFont(ofSize: 24, weight: .semibold)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        rootView.addSubview(titleLabel)
-
-        NSLayoutConstraint.activate([
-            titleLabel.centerXAnchor.constraint(equalTo: rootView.centerXAnchor),
-            titleLabel.centerYAnchor.constraint(equalTo: rootView.centerYAnchor)
-        ])
-
-        view = rootView
+        let host = NSHostingView(rootView: WorkspaceRootView(model: model))
+        // The window draws edge to edge under its titlebar toolbar; the root
+        // view places content itself, so SwiftUI must not inset for that band.
+        host.safeAreaRegions = []
+        view = host
     }
 }
 #endif
