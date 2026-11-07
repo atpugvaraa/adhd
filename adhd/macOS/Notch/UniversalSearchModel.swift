@@ -9,6 +9,8 @@ struct UniversalSearchResult: Identifiable {
         case saveThought(String)
         /// `browser` opens the Workspace on its browser side instead of the terminal.
         case openWorkspace(browser: Bool)
+        /// Clipboard history: Return puts the entry back on the clipboard.
+        case restoreClipboard(UUID)
     }
 
     let title: String
@@ -76,6 +78,20 @@ final class UniversalSearchModel: ObservableObject {
         }
 
         let lowered = query.lowercased()
+        if let filter = Self.clipboardFilter(in: lowered) {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .short
+            let matches = ClipboardHistoryStore.shared.search(filter).prefix(100)
+            setResults(matches.map { entry in
+                UniversalSearchResult(
+                    title: entry.title,
+                    detail: "\(entry.kind.rawValue.capitalized) · \(formatter.localizedString(for: entry.date, relativeTo: Date()))",
+                    symbol: entry.symbol,
+                    action: .restoreClipboard(entry.id)
+                )
+            })
+            return
+        }
         if Self.shelfKeywords.contains(lowered) {
             // The notch shows the File Shelf itself for these; nothing to pick.
             setResults([])
@@ -226,6 +242,13 @@ final class UniversalSearchModel: ObservableObject {
                 statusMessage = "Couldn’t save thought"
                 PerfLog.error("Quick thought save failed: \(error.localizedDescription)")
             }
+        case .restoreClipboard(let id):
+            if ClipboardHistoryStore.shared.restore(id) {
+                PerfLog.mark("clipboard-entry-restored")
+                completeAction()
+            } else {
+                statusMessage = "Couldn’t restore that clipboard item"
+            }
         case .openWorkspace(let browser):
             NotificationCenter.default.post(name: .adhdOpenWorkspaceRequested, object: browser ? "browser" : nil)
             completeAction()
@@ -233,6 +256,16 @@ final class UniversalSearchModel: ObservableObject {
     }
 
     static let shelfKeywords: Set<String> = ["files", "file", "shelf"]
+    private static let clipboardKeywords = ["clipboard", "clip", "cb"]
+
+    /// "clip", "clipboard" or "cb" list the history; "clip foo" filters it.
+    private static func clipboardFilter(in lowered: String) -> String? {
+        for keyword in clipboardKeywords {
+            if lowered == keyword { return "" }
+            if lowered.hasPrefix(keyword + " ") { return String(lowered.dropFirst(keyword.count + 1)) }
+        }
+        return nil
+    }
     private static let terminalWorkspaceKeywords: Set<String> = ["w", "ws", "workspace", "term", "terminal"]
     private static let browserWorkspaceKeywords: Set<String> = ["dia", "browser", "safari", "web"]
 

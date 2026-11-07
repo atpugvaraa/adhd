@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isExplicitQuit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ClipboardHistoryStore.shared.start()
         configureApplicationMenu()
         configureMenuBarItem()
         workspaceRequestObserver = NotificationCenter.default.addObserver(
