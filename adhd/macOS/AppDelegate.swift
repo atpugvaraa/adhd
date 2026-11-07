@@ -37,6 +37,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isExplicitQuit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        CalculatorCheck.run()
+        #endif
         ClipboardHistoryStore.shared.start()
         configureApplicationMenu()
         configureMenuBarItem()

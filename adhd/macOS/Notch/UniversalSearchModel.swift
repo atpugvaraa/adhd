@@ -9,6 +9,8 @@ struct UniversalSearchResult: Identifiable {
         case saveThought(String)
         /// `browser` opens the Workspace on its browser side instead of the terminal.
         case openWorkspace(browser: Bool)
+        /// Calculator result: Return copies it.
+        case copyText(String)
         /// Clipboard history: Return puts the entry back on the clipboard.
         case restoreClipboard(UUID)
     }
@@ -117,6 +119,22 @@ final class UniversalSearchModel: ObservableObject {
             )]
             : []
 
+        // An expression leads with its result; Return copies it.
+        // With k/m/b/t suffixes ("10m + 5.6m + 500k") the answer comes back the
+        // same way ("16.1m"), with the full number underneath.
+        let calculatorRow: [UniversalSearchResult] = Calculator.evaluateDetailed(query).map { result in
+            let full = Calculator.format(result.value)
+            let shown = result.usedSuffix ? Calculator.compact(result.value) : full
+            return [UniversalSearchResult(
+                title: "= \(shown)",
+                detail: result.usedSuffix
+                    ? "\(result.value.formatted(.number.precision(.fractionLength(0...2)))) · Return copies \(shown)"
+                    : "Calculator · Return copies the result",
+                symbol: "equal.circle",
+                action: .copyText(shown)
+            )]
+        } ?? []
+
         let searchTerms = Self.searchTerms(from: query)
         let timer = PerfLog.start("universal-search-match")
         defer { PerfLog.end(timer) }
@@ -180,7 +198,8 @@ final class UniversalSearchModel: ObservableObject {
             ))
         }
 
-        let visibleResults = browserWorkspaceRow
+        let visibleResults = calculatorRow
+            + browserWorkspaceRow
             + appResults.prefix(2).map(\.result)
             + settingsResults.prefix(2).map(\.result)
             + Array(webResults.prefix(1))
@@ -242,6 +261,10 @@ final class UniversalSearchModel: ObservableObject {
                 statusMessage = "Couldn’t save thought"
                 PerfLog.error("Quick thought save failed: \(error.localizedDescription)")
             }
+        case .copyText(let text):
+            ClipboardHistoryStore.shared.copyText(text)
+            PerfLog.mark("calculator-result-copied")
+            completeAction()
         case .restoreClipboard(let id):
             if ClipboardHistoryStore.shared.restore(id) {
                 PerfLog.mark("clipboard-entry-restored")
