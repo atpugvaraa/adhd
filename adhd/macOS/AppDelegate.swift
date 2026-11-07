@@ -30,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let notchInteraction = NotchInteractionModel()
     private var searchHotKey: EventHotKeyRef?
     private var hotKeyEventHandler: EventHandlerRef?
+    private var fileDragMonitors: [Any] = []
+    private var dragPasteboardChangeCount = -1
+    private var didLogCurrentDrag = false
     /// Set only by "Quit adhd"; other quit requests just close the Workspace.
     private var isExplicitQuit = false
 
@@ -89,11 +92,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces]
+        // Stationary keeps it in place for Show Desktop / Mission Control;
+        // full-screen auxiliary shows it over full-screen apps; ignoresCycle
+        // keeps it out of ⌘` window cycling.
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.becomesKeyOnlyIfNeeded = true
+        // No AppKit fade on order out/in: handing the keyboard back reorders the
+        // panel, and the default fade hid the SwiftUI collapse animation.
+        panel.animationBehavior = .none
 
         notchInteraction.onFocusRequested = { [weak panel] in
             panel?.makeKey()
+        }
+        notchInteraction.onFocusReleased = { [weak panel] in
+            // A nonactivating panel never activated adhd, so ordering it out
+            // hands key status back to the app underneath; then show it again.
+            guard let panel, panel.isKeyWindow else { return }
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+            PerfLog.mark("notch-focus-released")
         }
 
         let notchSurface = NSHostingView(rootView: NotchSurfaceView(interaction: notchInteraction))
@@ -103,6 +120,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         notchPanel = panel
         panel.orderFrontRegardless()
         registerSearchHotKey()
+        startFileDragMonitoring(near: panelRect, on: screen)
+    }
+
+    /// The collapsed notch takes no hits, so a file dragged to the top edge
+    /// would land on Mission Control instead. Watch drags globally and open the
+    /// notch's drop zones once a file drag enters the panel's area.
+    /// (Same approach as boring.notch's DragDetector; written independently.)
+    private func startFileDragMonitoring(near region: NSRect, on screen: NSScreen) {
+        let pasteboard = NSPasteboard(name: .drag)
+        let handlers: [(NSEvent.EventTypeMask, @MainActor () -> Void)] = [
+            (.leftMouseDown, { [weak self] in
+                self?.dragPasteboardChangeCount = pasteboard.changeCount
+                self?.didLogCurrentDrag = false
+            }),
+            (.leftMouseDragged, { [weak self] in
+                guard let self, pasteboard.changeCount != dragPasteboardChangeCount else { return }
+                let hasFile = pasteboard.types?.contains(.fileURL) == true
+                if !didLogCurrentDrag {
+                    // Once per drag: shows whether the detector sees it at all.
+                    didLogCurrentDrag = true
+                    PerfLog.mark("notch-drag-seen file=\(hasFile) types=\(pasteboard.types?.map(\.rawValue).prefix(4).joined(separator: ",") ?? "nil")")
+                }
+                guard hasFile else { return }
+                let location = NSEvent.mouseLocation
+                let isNear = region.contains(location)
+                notchInteraction.setFileDragNearNotch(isNear)
+                // macOS opens Mission Control when a drag lingers in the menu-bar
+                // band, and the notch sits in that band. Over the notch only, keep
+                // the pointer on the open notch just below the band (measured:
+                // ~50pt from the top never triggers it; ~10pt always does).
+                let floorY = screen.visibleFrame.maxY - 13
+                if isNear, location.y > floorY {
+                    let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.maxY
+                    CGWarpMouseCursorPosition(CGPoint(x: location.x, y: primaryHeight - floorY))
+                    CGAssociateMouseAndMouseCursorPosition(1)
+                }
+            }),
+            (.leftMouseUp, { [weak self] in
+                self?.notchInteraction.setFileDragNearNotch(false)
+            })
+        ]
+        fileDragMonitors = handlers.compactMap { mask, handler in
+            NSEvent.addGlobalMonitorForEvents(matching: mask) { _ in
+                MainActor.assumeIsolated { handler() }
+            }
+        }
+        PerfLog.mark("notch-drag-monitors-installed count=\(fileDragMonitors.count) region=\(region)")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -122,6 +186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             RemoveEventHandler(hotKeyEventHandler)
             self.hotKeyEventHandler = nil
         }
+        fileDragMonitors.forEach(NSEvent.removeMonitor)
+        fileDragMonitors.removeAll()
         // No GhosttyRuntime.shutdown() here: terminal surfaces are still alive at
         // quit, and freeing the app under them crashed (EXC_BAD_ACCESS in
         // ghostty_app_free). The process is exiting; the OS reclaims it all.
@@ -183,7 +249,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func toggleSearchFromHotKey() {
         guard let notchPanel else { return }
         notchPanel.orderFrontRegardless()
-        NSApp.activate(ignoringOtherApps: true)
+        // No NSApp.activate: the nonactivating panel takes typing on its own,
+        // and the previous app keeps its activation for when the notch closes.
         notchInteraction.toggleFromHotKey()
     }
 

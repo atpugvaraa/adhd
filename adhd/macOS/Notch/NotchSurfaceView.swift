@@ -9,9 +9,21 @@ import UniformTypeIdentifiers
 final class NotchInteractionModel {
     private(set) var hotKeyRequest = 0
     var onFocusRequested: (() -> Void)?
+    var onFocusReleased: (() -> Void)?
+    /// A file drag from another app is over the notch's panel area.
+    private(set) var isFileDragNearNotch = false
+
+    func setFileDragNearNotch(_ near: Bool) {
+        guard near != isFileDragNearNotch else { return }
+        isFileDragNearNotch = near
+    }
 
     func requestFocus() {
         onFocusRequested?()
+    }
+
+    func releaseFocus() {
+        onFocusReleased?()
     }
 
     func toggleFromHotKey() {
@@ -29,6 +41,7 @@ struct NotchSurfaceView: View {
     @State private var collapseTask: Task<Void, Never>?
     @State private var searchQuery = ""
     @State private var isDropTargeted = false
+    @State private var isAirDropTargeted = false
     @FocusState private var searchFieldFocused: Bool
     @Namespace private var nowPlayingArtworkNamespace
     @ObserveInjection private var redraw
@@ -77,6 +90,9 @@ struct NotchSurfaceView: View {
         .onChange(of: interaction.hotKeyRequest) { _, _ in
             handleHotKeyToggle()
         }
+        .onChange(of: interaction.isFileDragNearNotch) { _, near in
+            handleFileDrag(near: near)
+        }
         .onChange(of: searchModel.completedActionCount) { _, _ in
             resetAfterSearchAction()
         }
@@ -117,7 +133,7 @@ struct NotchSurfaceView: View {
             HStack(spacing: 8) {
                 Image(systemName: route.symbol)
                     .foregroundStyle(.secondary)
-                Text(isDropTargeted ? NotchRoute.shelf.title : route.title)
+                Text(showsDropZones ? NotchRoute.shelf.title : route.title)
                     .font(.system(size: 17, weight: .semibold))
                 Spacer()
                 Text("adhd")
@@ -126,8 +142,10 @@ struct NotchSurfaceView: View {
             }
 
             Group {
-                if isDropTargeted || route == .shelf {
-                    NotchShelfView(store: shelfStore, isDropTargeted: isDropTargeted)
+                if showsDropZones {
+                    dropZones
+                } else if route == .shelf {
+                    NotchShelfView(store: shelfStore, isDropTargeted: false)
                 } else if !searchQuery.isEmpty {
                     NotchSearchResultsView(model: searchModel)
                 } else {
@@ -138,18 +156,16 @@ struct NotchSurfaceView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                shelfStore.stage(providers)
-                route = .shelf
-                return true
-            }
 
-            NotchSearchBar(
-                query: $searchQuery,
-                isFocused: $searchFieldFocused,
-                onSubmit: { searchModel.submit(query: searchQuery) },
-                onMoveSelection: searchModel.moveSelection(by:)
-            )
+            // Hidden while dragging so the drop zones get the whole notch.
+            if !showsDropZones {
+                NotchSearchBar(
+                    query: $searchQuery,
+                    isFocused: $searchFieldFocused,
+                    onSubmit: { searchModel.submit(query: searchQuery) },
+                    onMoveSelection: searchModel.moveSelection(by:)
+                )
+            }
         }
         // .layoutDebugBackground(.red, named: "content stack")
         .clipShape(.rect(cornerRadii: NotchLayoutMetrics.innerCornerRadii))
@@ -157,11 +173,85 @@ struct NotchSurfaceView: View {
         .foregroundStyle(.white)
         .padding(NotchLayoutMetrics.contentPadding)
         // .layoutDebugBackground(.green, named: "padded content")
+        // The whole open notch is the shelf's drop target (the AirDrop tile
+        // claims its own drops), so no part of it, including the top edge,
+        // is a dead spot where a dragged file falls through to Mission Control.
+        .contentShape(Rectangle())
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            shelfStore.stage(providers)
+            route = .shelf
+            finishDrop()
+            return true
+        }
+    }
+
+    private var showsDropZones: Bool {
+        interaction.isFileDragNearNotch || isDropTargeted || isAirDropTargeted
+    }
+
+    /// Shown only while a file drag is near: stage on the shelf, or hand the
+    /// files to the system AirDrop picker.
+    private var dropZones: some View {
+        HStack(alignment: .top, spacing: 8) {
+            NotchShelfView(store: shelfStore, isDropTargeted: isDropTargeted && !isAirDropTargeted)
+                .frame(minHeight: 96)
+
+            VStack(spacing: 6) {
+                Image(systemName: "airplayaudio")
+                    .font(.system(size: 18))
+                Text("AirDrop")
+            }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(isAirDropTargeted ? 0.95 : 0.6))
+                .frame(width: 96)
+                .frame(maxHeight: .infinity)
+                .padding(.vertical, 8)
+                .background(.white.opacity(isAirDropTargeted ? 0.12 : 0.055), in: RoundedRectangle(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(.white.opacity(isAirDropTargeted ? 0.45 : 0.08), lineWidth: 1)
+                }
+                .onDrop(of: [.fileURL], isTargeted: $isAirDropTargeted) { providers in
+                    Task { await ShelfDropService.airDrop(providers) }
+                    finishDrop()
+                    return true
+                }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func handleFileDrag(near: Bool) {
+        collapseTask?.cancel()
+        collapseTask = nil
+        if near {
+            PerfLog.mark("notch-file-drag-near")
+            expand()
+        } else {
+            // Short pause so a drop's result shows and a drag grazing the
+            // region edge does not flicker the notch.
+            collapseTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled, !isHoveringNotch, !isPresentedByHotKey,
+                      !interaction.isFileDragNearNotch else { return }
+                collapse()
+            }
+        }
+    }
+
+    /// Our own window gets the mouse-up of a drop, which the global monitor in
+    /// AppDelegate never sees, so the drop ends the drag here.
+    private func finishDrop() {
+        interaction.setFileDragNearNotch(false)
     }
 
     private func inferRoute(from query: String) {
         searchModel.update(query: query)
-        route = query.isEmpty ? .home : .search
+        let lowered = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if UniversalSearchModel.shelfKeywords.contains(lowered) {
+            route = .shelf
+        } else {
+            route = query.isEmpty ? .home : .search
+        }
     }
 
     private func handleHover(_ hovering: Bool) {
@@ -208,6 +298,7 @@ struct NotchSurfaceView: View {
 
     private func expand() {
         guard !isExpanded else { return }
+        searchModel.refreshCatalog()
         withAnimation(.interactiveSpring(response: 0.38, dampingFraction: 0.82)) {
             isExpanded = true
         }
@@ -218,6 +309,7 @@ struct NotchSurfaceView: View {
             isExpanded = false
         }
         searchFieldFocused = false
+        interaction.releaseFocus()
     }
 
     private func resetAfterSearchAction() {

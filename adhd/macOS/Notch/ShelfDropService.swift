@@ -8,12 +8,7 @@ enum ShelfDropService {
     static func items(from providers: [NSItemProvider]) async -> [FileShelfItem] {
         var items: [FileShelfItem] = []
 
-        for provider in providers {
-            guard let url = await fileURL(from: provider) else {
-                PerfLog.warning("A dropped item did not provide a file URL")
-                continue
-            }
-
+        for url in await fileURLs(from: providers) {
             if let item = FileShelfItem(url: url) {
                 items.append(item)
             } else {
@@ -22,6 +17,31 @@ enum ShelfDropService {
         }
 
         return items
+    }
+
+    static func fileURLs(from providers: [NSItemProvider]) async -> [URL] {
+        var urls: [URL] = []
+        for provider in providers {
+            if let url = await fileURL(from: provider) {
+                urls.append(url)
+            } else {
+                PerfLog.warning("A dropped item did not provide a file URL")
+            }
+        }
+        return urls
+    }
+
+    /// Opens the system AirDrop picker for the dropped files. The person picks
+    /// the recipient there; nothing is sent from here.
+    static func airDrop(_ providers: [NSItemProvider]) async {
+        let urls = await fileURLs(from: providers)
+        guard !urls.isEmpty else { return }
+        guard let service = NSSharingService(named: .sendViaAirDrop), service.canPerform(withItems: urls) else {
+            PerfLog.warning("AirDrop is unavailable for the dropped files")
+            return
+        }
+        service.perform(withItems: urls)
+        PerfLog.mark("shelf-airdrop-opened count=\(urls.count)")
     }
 
     private static func fileURL(from provider: NSItemProvider) async -> URL? {

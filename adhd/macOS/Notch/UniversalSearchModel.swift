@@ -7,6 +7,8 @@ struct UniversalSearchResult: Identifiable {
         case launch(URL)
         case open(URL)
         case saveThought(String)
+        /// `browser` opens the Workspace on its browser side instead of the terminal.
+        case openWorkspace(browser: Bool)
     }
 
     let title: String
@@ -26,11 +28,33 @@ final class UniversalSearchModel: ObservableObject {
     @Published private(set) var completedActionCount = 0
 
     private let captureThought = CaptureThought()
-    private let applications: [ApplicationEntry]
+    private var applications: [SearchCatalog.Application] = []
+    private var settingsPanes: [SearchCatalog.SettingsPane] = []
+    private var isRefreshingCatalog = false
     private let usageStore = ApplicationUsageStore.shared
 
     init() {
-        applications = UniversalSearchModel.findApplications()
+        refreshCatalog()
+    }
+
+    /// Rescans apps and Settings panes off the main actor so new installs show up.
+    /// Called on launch and whenever the notch opens.
+    func refreshCatalog() {
+        guard !isRefreshingCatalog else { return }
+        isRefreshingCatalog = true
+        Task {
+            let timer = PerfLog.start("universal-search-catalog-scan")
+            let (apps, panes) = await Task.detached(priority: .userInitiated) {
+                (SearchCatalog.scanApplications(), SearchCatalog.scanSettingsPanes())
+            }.value
+            PerfLog.end(timer)
+            if apps.count != applications.count || panes.count != settingsPanes.count {
+                PerfLog.info("Search catalog: \(apps.count) apps, \(panes.count) settings panes")
+            }
+            applications = apps
+            settingsPanes = panes
+            isRefreshingCatalog = false
+        }
     }
 
     func update(query: String) {
@@ -50,6 +74,32 @@ final class UniversalSearchModel: ObservableObject {
             )])
             return
         }
+
+        let lowered = query.lowercased()
+        if Self.shelfKeywords.contains(lowered) {
+            // The notch shows the File Shelf itself for these; nothing to pick.
+            setResults([])
+            return
+        }
+        if Self.terminalWorkspaceKeywords.contains(lowered) {
+            setResults([UniversalSearchResult(
+                title: "Open Workspace",
+                detail: "Terminal",
+                symbol: "terminal",
+                action: .openWorkspace(browser: false)
+            )])
+            return
+        }
+        // Browser names lead with the Workspace browser; for "safari" the usual
+        // results (the Safari app included) follow below it.
+        let browserWorkspaceRow: [UniversalSearchResult] = Self.browserWorkspaceKeywords.contains(lowered)
+            ? [UniversalSearchResult(
+                title: "Open Workspace",
+                detail: "Browser",
+                symbol: "globe",
+                action: .openWorkspace(browser: true)
+            )]
+            : []
 
         let searchTerms = Self.searchTerms(from: query)
         let timer = PerfLog.start("universal-search-match")
@@ -75,7 +125,7 @@ final class UniversalSearchModel: ObservableObject {
                     : $0.score > $1.score
             }
 
-        let settingsResults = Self.settings
+        let settingsResults = settingsPanes
             .compactMap { setting -> RankedResult? in
                 let score = ([setting.title] + setting.aliases)
                     .compactMap { Self.score(searchTerms, against: $0) }
@@ -114,7 +164,8 @@ final class UniversalSearchModel: ObservableObject {
             ))
         }
 
-        let visibleResults = appResults.prefix(2).map(\.result)
+        let visibleResults = browserWorkspaceRow
+            + appResults.prefix(2).map(\.result)
             + settingsResults.prefix(2).map(\.result)
             + Array(webResults.prefix(1))
         setResults(visibleResults)
@@ -151,7 +202,14 @@ final class UniversalSearchModel: ObservableObject {
             if opened { completeAction() }
         case .open(let url):
             let timer = PerfLog.start("universal-search-open-url")
-            let opened = NSWorkspace.shared.open(url)
+            let isWebURL = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            let opened: Bool
+            if isWebURL {
+                NotificationCenter.default.post(name: .adhdOpenBrowserURLRequested, object: url)
+                opened = true
+            } else {
+                opened = NSWorkspace.shared.open(url)
+            }
             PerfLog.end(timer)
             if opened {
                 completeAction()
@@ -168,20 +226,19 @@ final class UniversalSearchModel: ObservableObject {
                 statusMessage = "Couldn’t save thought"
                 PerfLog.error("Quick thought save failed: \(error.localizedDescription)")
             }
+        case .openWorkspace(let browser):
+            NotificationCenter.default.post(name: .adhdOpenWorkspaceRequested, object: browser ? "browser" : nil)
+            completeAction()
         }
     }
+
+    static let shelfKeywords: Set<String> = ["files", "file", "shelf"]
+    private static let terminalWorkspaceKeywords: Set<String> = ["w", "ws", "workspace", "term", "terminal"]
+    private static let browserWorkspaceKeywords: Set<String> = ["dia", "browser", "safari", "web"]
 
     private func completeAction() {
         completedActionCount += 1
         PerfLog.mark("universal-search-action-completed")
-    }
-
-    private struct ApplicationEntry {
-        let name: String
-        let url: URL
-        let bundleIdentifier: String?
-
-        var usageKey: String { bundleIdentifier ?? url.standardizedFileURL.path }
     }
 
     private func setResults(_ newResults: [UniversalSearchResult]) {
@@ -189,66 +246,9 @@ final class UniversalSearchModel: ObservableObject {
         selectedIndex = 0
     }
 
-    private struct SettingsEntry {
-        let title: String
-        let aliases: [String]
-        let url: URL
-    }
-
     private struct RankedResult {
         let result: UniversalSearchResult
         let score: Double
-    }
-
-    private static let settings: [SettingsEntry] = [
-        ("Apple ID", ["account", "icloud"], "com.apple.preferences.AppleIDPrefPane"),
-        ("Appearance", ["theme", "dark mode", "light mode"], "com.apple.Appearance-Settings.extension"),
-        ("Bluetooth", ["devices", "wireless"], "com.apple.BluetoothSettings"),
-        ("Displays", ["display", "screen", "monitor", "resolution", "arrangement"], "com.apple.Displays-Settings.extension"),
-        ("Keyboard", ["key repeat", "input source", "keyboard shortcuts"], "com.apple.Keyboard-Settings.extension"),
-        ("Network", ["wifi", "wi-fi", "internet"], "com.apple.Network-Settings.extension"),
-        ("Notifications", ["alerts", "banners"], "com.apple.Notifications-Settings.extension"),
-        ("Privacy & Security", ["privacy", "permissions", "security"], "com.apple.settings.PrivacySecurity"),
-        ("Sound", ["audio", "output", "input", "volume"], "com.apple.Sound-Settings.extension"),
-        ("Trackpad", ["gestures", "pointer"], "com.apple.Trackpad-Settings.extension")
-    ].compactMap { title, aliases, pane in
-        URL(string: "x-apple.systempreferences:\(pane)").map {
-            SettingsEntry(title: title, aliases: aliases, url: $0)
-        }
-    }
-
-    private static func findApplications() -> [ApplicationEntry] {
-        let fileManager = FileManager.default
-        let roots = [
-            URL(fileURLWithPath: "/Applications", isDirectory: true),
-            URL(fileURLWithPath: "/System/Applications", isDirectory: true),
-            URL(fileURLWithPath: "/System/Applications/Utilities", isDirectory: true),
-            fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
-        ]
-        let timer = PerfLog.start("universal-search-index-apps")
-        defer { PerfLog.end(timer) }
-
-        var byPath: [String: ApplicationEntry] = [:]
-        for root in roots {
-            guard let urls = try? fileManager.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-
-            for url in urls where url.pathExtension == "app" {
-                let name = (try? url.resourceValues(forKeys: [.localizedNameKey]).localizedName)
-                    ?? url.deletingPathExtension().lastPathComponent
-                guard !excludedApplicationNames.contains(normalizedApplicationName(name)) else { continue }
-                byPath[url.standardizedFileURL.path] = ApplicationEntry(
-                    name: name,
-                    url: url,
-                    bundleIdentifier: Bundle(url: url)?.bundleIdentifier
-                )
-            }
-        }
-        PerfLog.info("Indexed \(byPath.count) local applications")
-        return byPath.values.sorted { $0.name < $1.name }
     }
 
     private static func searchTerms(from query: String) -> [String] {
@@ -259,19 +259,6 @@ final class UniversalSearchModel: ObservableObject {
             cleaned = String(query.dropFirst(prefix.count))
         }
         return cleaned.split(whereSeparator: \.isWhitespace).map(String.init)
-    }
-
-    private static let excludedApplicationNames: Set<String> = [
-        "dictionary",
-        "digital color meter",
-        "screenshot",
-        "script editor",
-        "screen sharing"
-    ]
-
-    private static func normalizedApplicationName(_ name: String) -> String {
-        name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func score(_ terms: [String], against candidate: String) -> Double? {
