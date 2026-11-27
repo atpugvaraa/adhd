@@ -34,6 +34,13 @@ struct LocalThoughtStore: ThoughtRepository {
         PerfLog.info("Saved a thought locally")
     }
 
+    func update(_ thought: Thought) throws {
+        var thoughts = try fetchAll()
+        guard let index = thoughts.firstIndex(where: { $0.id == thought.id }) else { return }
+        thoughts[index] = thought
+        try encoder.encode(thoughts).write(to: fileURL, options: .atomic)
+    }
+
     func fetchAll() throws -> [Thought] {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
         return try decoder.decode([Thought].self, from: Data(contentsOf: fileURL))

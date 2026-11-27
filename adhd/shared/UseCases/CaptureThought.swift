@@ -13,4 +13,14 @@ struct CaptureThought {
         try repository.save(thought)
         return thought
     }
+
+    func setTrigger(_ trigger: ThoughtTrigger, on thought: Thought) throws {
+        var tagged = thought
+        tagged.trigger = trigger
+        try repository.update(tagged)
+    }
+
+    func recent() throws -> [Thought] {
+        try repository.fetchAll()
+    }
 }

@@ -32,6 +32,8 @@ final class UniversalSearchModel: ObservableObject {
     @Published private(set) var statusMessage: String?
     @Published private(set) var selectedIndex = 0
     @Published private(set) var completedActionCount = 0
+    /// A just-saved thought offered an optional trigger tag (chips in the notch).
+    @Published private(set) var thoughtAwaitingTrigger: Thought?
 
     private let captureThought = CaptureThought()
     private var applications: [SearchCatalog.Application] = []
@@ -75,6 +77,8 @@ final class UniversalSearchModel: ObservableObject {
     func update(query: String) {
         lastQuery = query
         statusMessage = nil
+        // Typing something new means the trigger question was skipped.
+        if thoughtAwaitingTrigger != nil, !query.isEmpty { skipTrigger(collapse: false) }
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
             setResults([])
@@ -106,7 +110,7 @@ final class UniversalSearchModel: ObservableObject {
             })
             return
         }
-        if Self.shelfKeywords.contains(lowered) {
+        if Self.shelfKeywords.contains(lowered) || Self.thoughtsKeywords.contains(lowered) {
             // The notch shows the File Shelf itself for these; nothing to pick.
             setResults([])
             return
@@ -283,10 +287,10 @@ final class UniversalSearchModel: ObservableObject {
             }
         case .saveThought(let text):
             do {
-                try captureThought(text)
-                statusMessage = "Thought saved"
+                // Stay open for one optional keystroke: what set it off?
+                thoughtAwaitingTrigger = try captureThought(text)
+                setResults([])
                 PerfLog.mark("quick-thought-saved")
-                completeAction()
             } catch {
                 statusMessage = "Couldn’t save thought"
                 PerfLog.error("Quick thought save failed: \(error.localizedDescription)")
@@ -311,6 +315,28 @@ final class UniversalSearchModel: ObservableObject {
     }
 
     static let shelfKeywords: Set<String> = ["files", "file", "shelf"]
+    static let thoughtsKeywords: Set<String> = ["thoughts", "thought", "notes"]
+
+    /// Tags the just-saved thought, then resets the notch like any finished action.
+    func tagPendingThought(_ trigger: ThoughtTrigger) {
+        guard let thought = thoughtAwaitingTrigger else { return }
+        thoughtAwaitingTrigger = nil
+        do {
+            try captureThought.setTrigger(trigger, on: thought)
+            PerfLog.mark("thought-trigger-tagged trigger=\(trigger.rawValue)")
+        } catch {
+            PerfLog.error("Could not save thought trigger: \(error.localizedDescription)")
+        }
+        completeAction()
+    }
+
+    /// Leaves the thought untagged. Esc also resets the notch; collapsing already did.
+    func skipTrigger(collapse: Bool) {
+        guard thoughtAwaitingTrigger != nil else { return }
+        thoughtAwaitingTrigger = nil
+        PerfLog.mark("thought-trigger-skipped")
+        if collapse { completeAction() }
+    }
     private static let clipboardKeywords = ["clipboard", "clip", "cb"]
 
     /// "clip", "clipboard" or "cb" list the history; "clip foo" filters it.

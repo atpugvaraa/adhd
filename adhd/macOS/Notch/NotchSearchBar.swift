@@ -6,18 +6,26 @@ struct NotchSearchBar: View {
     @FocusState.Binding private var isFocused: Bool
     let onSubmit: () -> Void
     let onMoveSelection: (Int) -> Void
+    /// A digit was typed; return true to consume it (trigger chips 1–7).
+    let onDigit: (Int) -> Bool
+    /// Esc was pressed; return true to consume it.
+    let onEscape: () -> Bool
     @ObserveInjection private var redraw
 
     init(
         query: Binding<String>,
         isFocused: FocusState<Bool>.Binding,
         onSubmit: @escaping () -> Void,
-        onMoveSelection: @escaping (Int) -> Void
+        onMoveSelection: @escaping (Int) -> Void,
+        onDigit: @escaping (Int) -> Bool = { _ in false },
+        onEscape: @escaping () -> Bool = { false }
     ) {
         self._query = query
         self._isFocused = isFocused
         self.onSubmit = onSubmit
         self.onMoveSelection = onMoveSelection
+        self.onDigit = onDigit
+        self.onEscape = onEscape
     }
 
     var body: some View {
@@ -44,6 +52,15 @@ struct NotchSearchBar: View {
                     }
                     onMoveSelection(-1)
                     return .handled
+                }
+                .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+                    guard press.modifiers.intersection([.command, .control, .option]).isEmpty,
+                          let digit = Int(press.characters), onDigit(digit)
+                    else { return .ignored }
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    onEscape() ? .handled : .ignored
                 }
 
             if !query.isEmpty {

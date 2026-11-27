@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         #if DEBUG
         CalculatorCheck.run()
         ConverterCheck.run()
+        ThoughtDecodingCheck.run()
         #endif
         ClipboardHistoryStore.shared.start()
         configureApplicationMenu()

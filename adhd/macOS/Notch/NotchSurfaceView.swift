@@ -93,6 +93,10 @@ struct NotchSurfaceView: View {
         .onChange(of: interaction.isFileDragNearNotch) { _, near in
             handleFileDrag(near: near)
         }
+        .onChange(of: searchModel.thoughtAwaitingTrigger?.id) { _, pending in
+            // Clear the quoted text so the chips are the only thing showing.
+            if pending != nil { searchQuery = "" }
+        }
         .onChange(of: searchModel.completedActionCount) { _, _ in
             resetAfterSearchAction()
         }
@@ -144,6 +148,10 @@ struct NotchSurfaceView: View {
             Group {
                 if showsDropZones {
                     dropZones
+                } else if searchModel.thoughtAwaitingTrigger != nil {
+                    NotchTriggerChips(onPick: searchModel.tagPendingThought)
+                } else if route == .notes {
+                    NotchThoughtsView()
                 } else if route == .shelf {
                     NotchShelfView(store: shelfStore, isDropTargeted: false)
                 } else if !searchQuery.isEmpty {
@@ -163,7 +171,18 @@ struct NotchSurfaceView: View {
                     query: $searchQuery,
                     isFocused: $searchFieldFocused,
                     onSubmit: { searchModel.submit(query: searchQuery) },
-                    onMoveSelection: searchModel.moveSelection(by:)
+                    onMoveSelection: searchModel.moveSelection(by:),
+                    onDigit: { digit in
+                        guard searchModel.thoughtAwaitingTrigger != nil,
+                              ThoughtTrigger.allCases.indices.contains(digit - 1) else { return false }
+                        searchModel.tagPendingThought(ThoughtTrigger.allCases[digit - 1])
+                        return true
+                    },
+                    onEscape: {
+                        guard searchModel.thoughtAwaitingTrigger != nil else { return false }
+                        searchModel.skipTrigger(collapse: true)
+                        return true
+                    }
                 )
             }
         }
@@ -247,7 +266,9 @@ struct NotchSurfaceView: View {
     private func inferRoute(from query: String) {
         searchModel.update(query: query)
         let lowered = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if UniversalSearchModel.shelfKeywords.contains(lowered) {
+        if UniversalSearchModel.thoughtsKeywords.contains(lowered) {
+            route = .notes
+        } else if UniversalSearchModel.shelfKeywords.contains(lowered) {
             route = .shelf
         } else {
             route = query.isEmpty ? .home : .search
@@ -305,6 +326,8 @@ struct NotchSurfaceView: View {
     }
 
     private func collapse() {
+        // Collapsing without picking skips the optional trigger.
+        searchModel.skipTrigger(collapse: false)
         withAnimation(.interactiveSpring(response: 0.38, dampingFraction: 0.82)) {
             isExpanded = false
         }
