@@ -11,6 +11,7 @@ Learning goal: Learn the AppKit delegate lifecycle and object ownership.
 #if os(macOS)
 import AppKit
 import Carbon.HIToolbox
+import ServiceManagement
 import SwiftUI
 
 /// A nonactivating notch panel may become key for text input, without becoming a main window.
@@ -20,8 +21,9 @@ private final class NotchPanel: NSPanel {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private var launchAtLoginItem: NSMenuItem?
     private var workspaceWindowController: NSWindowController?
     private var workspaceRequestObserver: NSObjectProtocol?
     private var browserRequestObserver: NSObjectProtocol?
@@ -270,14 +272,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
 
         let menu = NSMenu()
+        let launchItem = NSMenuItem(
+            title: "Launch at Login",
+            action: #selector(toggleLaunchAtLogin(_:)),
+            keyEquivalent: ""
+        )
+        launchItem.target = self
+        menu.addItem(launchItem)
+        launchAtLoginItem = launchItem
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(
             title: "Quit adhd",
             action: #selector(quitApp(_:)),
             keyEquivalent: "q"
         ))
+        // Refresh the checkmark from the system each time the menu opens.
+        menu.delegate = self
 
         item.menu = menu
         statusItem = item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        launchAtLoginItem?.state = switch SMAppService.mainApp.status {
+        case .enabled: .on
+        case .requiresApproval: .mixed
+        default: .off
+        }
+    }
+
+    @objc private func toggleLaunchAtLogin(_ sender: Any?) {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+                PerfLog.mark("launch-at-login-disabled")
+            } else {
+                try service.register()
+                PerfLog.mark("launch-at-login-enabled status=\(service.status.rawValue)")
+            }
+        } catch {
+            PerfLog.error("Launch at Login change failed: \(error.localizedDescription)")
+        }
+        // macOS may hold a new login item for the user's approval.
+        if service.status == .requiresApproval {
+            PerfLog.warning("Launch at Login needs approval in System Settings > Login Items")
+            SMAppService.openSystemSettingsLoginItems()
+        }
     }
 
     private func configureApplicationMenu() {
